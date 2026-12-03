@@ -139,6 +139,7 @@ pub fn list_visible_windows() -> Result<Vec<WindowInfo>> {
 
 /// Remove stale `*.png` files from `frames_dir` before a new recording so shorter clips
 /// never inherit old frames from a previous session.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn clean_stale_frames(frames_dir: &Path) -> Result<()> {
     if !frames_dir.exists() {
         return Ok(());
