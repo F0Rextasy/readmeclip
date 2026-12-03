@@ -6,26 +6,57 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build:
-    name: Build ${{ matrix.target }}
+  test:
+    name: Test Gate (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test --all-targets
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: test
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
         include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            ext: tar.gz
+            musl: true
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             ext: tar.gz
+            musl: false
           - os: macos-latest
             target: aarch64-apple-darwin
             ext: tar.gz
+            musl: false
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            ext: tar.gz
+            musl: false
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             ext: zip
+            musl: false
     steps:
       - uses: actions/checkout@v4
+      - name: Install musl-tools
+        if: matrix.musl
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -33,13 +64,47 @@ jobs:
       - name: Package archive (Unix)
         if: runner.os != 'Windows'
         run: |
-          cd target/${{ matrix.target }}/release
-          tar -czf ../../../readmeclip-${{ matrix.target }}.tar.gz readmeclip
+          mkdir -p dist
+          cp target/${{ matrix.target }}/release/readmeclip dist/
+          cp LICENSE README.md dist/
+          tar -czf readmeclip-${{ github.ref_name }}-${{ matrix.target }}.tar.gz -C dist readmeclip LICENSE README.md
       - name: Package archive (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Compress-Archive -Path target/${{ matrix.target }}/release/readmeclip.exe -DestinationPath readmeclip-${{ matrix.target }}.zip
-      - uses: softprops/action-gh-release@v2
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/${{ matrix.target }}/release/readmeclip.exe dist/
+          Copy-Item LICENSE, README.md dist/
+          Compress-Archive -Path dist/readmeclip.exe, dist/LICENSE, dist/README.md -DestinationPath readmeclip-${{ github.ref_name }}-${{ matrix.target }}.zip
+      - uses: actions/upload-artifact@v4
         with:
-          files: readmeclip-${{ matrix.target }}.${{ matrix.ext }}
+          name: release-${{ matrix.target }}
+          path: readmeclip-${{ github.ref_name }}-${{ matrix.target }}.${{ matrix.ext }}
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt
+        working-directory: artifacts
+        run: sha256sum readmeclip-* > SHA256SUMS.txt
+      - name: Attest Build Provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: artifacts/readmeclip-*
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            artifacts/readmeclip-*
+            artifacts/SHA256SUMS.txt
