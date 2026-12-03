@@ -1,13 +1,318 @@
 use std::fs;
+use std::io::Write;
 use std::path::Path;
+use std::process::{Command, Stdio};
 
 use anyhow::{bail, Context, Result};
+use clap::ValueEnum;
 use color_quant::NeuQuant;
 use gif::{DisposalMethod, Encoder, Frame, Repeat};
 use image::imageops::{resize, FilterType};
 use image::RgbaImage;
 
 use crate::presets::PresetSpec;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum OutputFormat {
+    /// Pure-Rust adaptive delta-compressed GIF (default, zero ffmpeg required).
+    Gif,
+    /// H.264 MP4 video (requires `ffmpeg` in PATH).
+    Mp4,
+    /// VP9 WebM video (requires `ffmpeg` in PATH).
+    Webm,
+    /// Animated WebP image (requires `ffmpeg` in PATH).
+    Webp,
+}
+
+impl OutputFormat {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OutputFormat::Gif => "gif",
+            OutputFormat::Mp4 => "mp4",
+            OutputFormat::Webm => "webm",
+            OutputFormat::Webp => "webp",
+        }
+    }
+}
+
+/// Validate a filesystem path before passing it to `ffmpeg` to prevent CLI flag injection
+/// (paths starting with `-`) and protocol injection (`http:`, `concat:`, `file:`, `pipe:`, etc.).
+/// Allows standard Windows single-letter drive prefixes such as `C:\...` or `D:/...`.
+pub fn validate_ffmpeg_path(path: &Path) -> Result<String> {
+    let raw = path
+        .to_str()
+        .ok_or_else(|| anyhow::anyhow!("path contains invalid UTF-8: {}", path.display()))?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("ffmpeg path must not be empty");
+    }
+    if raw.contains('\0') || raw.contains('\r') || raw.contains('\n') {
+        bail!("ffmpeg path contains forbidden control characters");
+    }
+    if trimmed.starts_with('-') {
+        bail!(
+            "refusing unsafe path starting with `-` (potential ffmpeg flag injection): `{}`",
+            raw
+        );
+    }
+    // Reject protocol prefixes such as `http:`, `https:`, `file:`, `concat:`, `pipe:`,
+    // `lavfi:`, `data:`, `subfile:`, `crypto:`, `tcp:`, `udp:`, `rtmp:`, `rtsp:`, `ftp:`, `fd:`.
+    // A single ASCII letter followed by `:` (e.g. `C:\dir\out.mp4`) is a valid Windows drive letter.
+    if let Some(colon_idx) = trimmed.find(':') {
+        let scheme = &trimmed[..colon_idx];
+        let is_windows_drive = scheme.len() == 1
+            && scheme.as_bytes()[0].is_ascii_alphabetic()
+            && trimmed
+                .as_bytes()
+                .get(colon_idx + 1)
+                .is_some_and(|&b| b == b'\\' || b == b'/');
+        if !is_windows_drive {
+            if scheme.len() >= 2
+                && scheme
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'-' || b == b'.')
+            {
+                bail!(
+                    "refusing path with ffmpeg protocol prefix `{}:`: `{}`",
+                    scheme,
+                    raw
+                );
+            }
+            // Also reject `foo:bar` without path separator before colon (e.g. `file:out.mp4`, `fd:1`)
+            if !scheme.contains('/') && !scheme.contains('\\') {
+                bail!(
+                    "refusing ambiguous colon-prefixed path for ffmpeg: `{}`",
+                    raw
+                );
+            }
+        }
+    }
+    Ok(raw.to_string())
+}
+
+/// Check that `ffmpeg` is executable in PATH and return an actionable error if missing.
+pub fn ensure_ffmpeg_available(action: &str) -> Result<()> {
+    match Command::new("ffmpeg")
+        .arg("-version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+    {
+        Ok(status) if status.success() => Ok(()),
+        Ok(_) => bail!(
+            "`ffmpeg` exited with an error while checking availability for {}. \
+             Reinstall ffmpeg or use `--format gif` for pure-Rust zero-dependency export.",
+            action
+        ),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => bail!(
+            "`ffmpeg` is required for {} but was not found in PATH. \
+             Install ffmpeg (`brew install ffmpeg`, `winget install Gyan.FFmpeg`, or `apt install ffmpeg`), \
+             or use `--format gif` for pure-Rust zero-dependency export.",
+            action
+        ),
+        Err(err) => Err(err).context("failed to execute `ffmpeg -version`"),
+    }
+}
+
+/// Export rendered frames to the requested `OutputFormat` (`gif`, `mp4`, `webm`, or `webp`).
+pub fn export_media_streaming<F>(
+    format: OutputFormat,
+    num_frames: usize,
+    get_frame: F,
+    opts: &ExportOptions,
+    out_path: &Path,
+) -> Result<ExportStats>
+where
+    F: Fn(usize) -> Result<RgbaImage>,
+{
+    match format {
+        OutputFormat::Gif => export_gif_streaming(num_frames, get_frame, opts, out_path),
+        OutputFormat::Mp4 | OutputFormat::Webm | OutputFormat::Webp => {
+            export_via_ffmpeg(format, num_frames, get_frame, opts, out_path)
+        }
+    }
+}
+
+/// Build the injection-safe `ffmpeg` argument array for `mp4`, `webm`, or `webp`.
+pub fn build_ffmpeg_export_args(
+    format: OutputFormat,
+    width: u32,
+    height: u32,
+    fps_eff: u32,
+    safe_out_path: &str,
+) -> Result<Vec<String>> {
+    let size_arg = format!("{}x{}", width, height);
+    let fps_arg = fps_eff.max(1).to_string();
+    let mut args = vec![
+        "-hide_banner".to_string(),
+        "-loglevel".to_string(),
+        "error".to_string(),
+        "-y".to_string(),
+        "-f".to_string(),
+        "rawvideo".to_string(),
+        "-pixel_format".to_string(),
+        "rgba".to_string(),
+        "-video_size".to_string(),
+        size_arg,
+        "-framerate".to_string(),
+        fps_arg,
+        "-i".to_string(),
+        "pipe:0".to_string(),
+    ];
+
+    match format {
+        OutputFormat::Mp4 => {
+            args.extend([
+                "-vf".to_string(),
+                "pad=ceil(iw/2)*2:ceil(ih/2)*2".to_string(),
+                "-c:v".to_string(),
+                "libx264".to_string(),
+                "-pix_fmt".to_string(),
+                "yuv420p".to_string(),
+                "-crf".to_string(),
+                "20".to_string(),
+                "-movflags".to_string(),
+                "+faststart".to_string(),
+            ]);
+        }
+        OutputFormat::Webm => {
+            args.extend([
+                "-vf".to_string(),
+                "pad=ceil(iw/2)*2:ceil(ih/2)*2".to_string(),
+                "-c:v".to_string(),
+                "libvpx-vp9".to_string(),
+                "-pix_fmt".to_string(),
+                "yuv420p".to_string(),
+                "-crf".to_string(),
+                "28".to_string(),
+                "-b:v".to_string(),
+                "0".to_string(),
+            ]);
+        }
+        OutputFormat::Webp => {
+            args.extend([
+                "-c:v".to_string(),
+                "libwebp".to_string(),
+                "-loop".to_string(),
+                "0".to_string(),
+                "-q:v".to_string(),
+                "82".to_string(),
+                "-preset".to_string(),
+                "picture".to_string(),
+                "-an".to_string(),
+            ]);
+        }
+        OutputFormat::Gif => {
+            bail!("internal error: GIF export uses pure-Rust encoder, not ffmpeg");
+        }
+    }
+
+    args.push(safe_out_path.to_string());
+    Ok(args)
+}
+
+fn export_via_ffmpeg<F>(
+    format: OutputFormat,
+    num_frames: usize,
+    get_frame: F,
+    opts: &ExportOptions,
+    out_path: &Path,
+) -> Result<ExportStats>
+where
+    F: Fn(usize) -> Result<RgbaImage>,
+{
+    if num_frames == 0 {
+        bail!("cannot export {} from 0 frames", format.as_str());
+    }
+    let safe_out = validate_ffmpeg_path(out_path)?;
+    ensure_ffmpeg_available(&format!("`--format {}` export", format.as_str()))?;
+
+    let first = get_frame(0)?;
+    let (w, h) = first.dimensions();
+    if w == 0 || h == 0 {
+        bail!("cannot export {} from 0x0 frame", format.as_str());
+    }
+    drop(first);
+
+    if let Some(parent) = out_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+
+    let fps_eff = ((opts.fps.max(1) as f32) * opts.speed_factor.clamp(0.05, 20.0))
+        .round()
+        .max(1.0) as u32;
+    let args = build_ffmpeg_export_args(format, w, h, fps_eff, &safe_out)?;
+
+    let mut child = Command::new("ffmpeg")
+        .args(&args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("failed to spawn `ffmpeg` process")?;
+
+    {
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("failed to open stdin pipe to ffmpeg"))?;
+        for idx in 0..num_frames {
+            let frame = get_frame(idx)?;
+            let normalized = if frame.dimensions() == (w, h) {
+                frame
+            } else {
+                resize(&frame, w, h, FilterType::CatmullRom)
+            };
+            stdin
+                .write_all(normalized.as_raw())
+                .with_context(|| format!("failed piping frame #{} to ffmpeg", idx))?;
+        }
+        stdin.flush()?;
+    }
+
+    let output = child
+        .wait_with_output()
+        .context("failed waiting for ffmpeg to finish")?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        bail!(
+            "ffmpeg `{}` export failed (exit {:?}): {}",
+            format.as_str(),
+            output.status.code(),
+            stderr.trim()
+        );
+    }
+
+    let bytes = fs::metadata(out_path)
+        .with_context(|| format!("failed to stat exported file {}", out_path.display()))?
+        .len() as usize;
+
+    let over_budget = bytes > opts.preset.max_bytes;
+    if over_budget && !opts.allow_over_budget {
+        let _ = fs::remove_file(out_path);
+        bail!(
+            "{} output ({:.2} MB, {} bytes) exceeded preset `{}` budget ({:.2} MB). \
+             Use a larger --preset, --trim, or pass --allow-over-budget.",
+            format.as_str().to_uppercase(),
+            bytes as f64 / 1_000_000.0,
+            bytes,
+            opts.preset.id,
+            opts.preset.max_bytes as f64 / 1_000_000.0
+        );
+    }
+
+    Ok(ExportStats {
+        bytes,
+        width: w,
+        height: h,
+        frames_written: num_frames,
+        fps_effective: fps_eff,
+        passes: 1,
+        over_budget,
+    })
+}
 
 #[derive(Debug, Clone)]
 pub struct ExportStats {
@@ -820,5 +1125,65 @@ mod tests {
             total_cs,
             delays
         );
+    }
+
+    #[test]
+    fn validate_ffmpeg_path_rejects_flag_and_protocol_injection() {
+        for bad in [
+            "-out.mp4",
+            "--overwrite.mp4",
+            "  -flag.webm",
+            "http://attacker.invalid/pwn.mp4",
+            "https://example.com/v.mp4",
+            "file:///etc/passwd",
+            "concat:a.mp4|b.mp4",
+            "pipe:0",
+            "lavfi:testsrc",
+            "data:text/plain,hello",
+            "fd:1",
+            "subfile,,start,0,end,10,,:secret",
+            "out\n.mp4",
+            "",
+        ] {
+            assert!(
+                validate_ffmpeg_path(Path::new(bad)).is_err(),
+                "expected unsafe ffmpeg path `{}` to be rejected",
+                bad
+            );
+        }
+
+        for good in [
+            "demo.mp4",
+            "assets/demo-v3.webm",
+            "./my-clip.webp",
+            r"C:\Users\dev\clips\demo.mp4",
+            "D:/projects/readmeclip/out.webm",
+        ] {
+            assert!(
+                validate_ffmpeg_path(Path::new(good)).is_ok(),
+                "expected valid path `{}` to be accepted",
+                good
+            );
+        }
+    }
+
+    #[test]
+    fn build_ffmpeg_export_args_selects_expected_encoders() {
+        let mp4 = build_ffmpeg_export_args(OutputFormat::Mp4, 960, 540, 12, "demo.mp4").unwrap();
+        assert!(mp4.contains(&"libx264".to_string()));
+        assert!(mp4.contains(&"yuv420p".to_string()));
+        assert!(mp4.contains(&"+faststart".to_string()));
+        assert_eq!(mp4.last().map(String::as_str), Some("demo.mp4"));
+
+        let webm = build_ffmpeg_export_args(OutputFormat::Webm, 800, 600, 15, "demo.webm").unwrap();
+        assert!(webm.contains(&"libvpx-vp9".to_string()));
+        assert_eq!(webm.last().map(String::as_str), Some("demo.webm"));
+
+        let webp = build_ffmpeg_export_args(OutputFormat::Webp, 640, 400, 12, "demo.webp").unwrap();
+        assert!(webp.contains(&"libwebp".to_string()));
+        assert!(webp.contains(&"-loop".to_string()));
+        assert_eq!(webp.last().map(String::as_str), Some("demo.webp"));
+
+        assert!(build_ffmpeg_export_args(OutputFormat::Gif, 640, 400, 12, "a.gif").is_err());
     }
 }

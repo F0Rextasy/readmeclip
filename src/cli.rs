@@ -2,13 +2,14 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 
+use crate::export::OutputFormat;
 use crate::presets::{PresetName, ThemeName};
 
 #[derive(Debug, Parser)]
 #[command(
     name = "readmeclip",
     version,
-    about = "Open-source Rust Screen Studio alternative: analytical spring-physics auto-zoom compositor and delta-compressed <= 5 MB GitHub README GIF exporter."
+    about = "Open-source Rust Screen Studio alternative: analytical spring-physics auto-zoom compositor, AA SDF cursor/typography, Playwright trace & video import, and <= 5 MB README GIF/MP4/WebM/WebP exporter."
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -20,11 +21,19 @@ pub enum Command {
     /// List visible desktop windows available for native capture.
     Windows,
 
-    /// Record a live window and cursor/click/shortcut telemetry into a non-destructive session folder.
+    /// Record a live window, screen region, or fullscreen display into a non-destructive session folder.
     Record {
         /// Case-insensitive window title substring to capture.
         #[arg(long)]
-        window: String,
+        window: Option<String>,
+
+        /// Screen rectangle to capture in pixels: `x,y,w,h`.
+        #[arg(long)]
+        region: Option<String>,
+
+        /// Capture the entire primary display.
+        #[arg(long)]
+        fullscreen: bool,
 
         /// Recording duration in seconds.
         #[arg(long, default_value_t = 5.0)]
@@ -44,14 +53,23 @@ pub enum Command {
         record_typing: bool,
     },
 
-    /// Render a recorded PNG + events.json session into a studio-framed auto-zoom GIF within byte budget.
+    /// Render a recorded session or imported GIF/video into a studio-framed auto-zoom clip.
     Render {
         /// Path to session directory containing `frames/*.png` and optional `events.json`.
-        session: PathBuf,
+        /// Omit when passing `--from-video`.
+        session: Option<PathBuf>,
 
-        /// Output GIF path (e.g. demo.gif).
+        /// Import frames directly from a `.gif` (pure Rust, zero ffmpeg) or `.mp4`/`.webm` video (via ffmpeg).
+        #[arg(long)]
+        from_video: Option<PathBuf>,
+
+        /// Output file path (e.g. demo.gif, demo.mp4, demo.webm, demo.webp).
         #[arg(long, default_value = "demo.gif")]
         out: PathBuf,
+
+        /// Output container/format (`gif` is pure Rust; `mp4`, `webm`, `webp` invoke `ffmpeg`).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Gif)]
+        format: OutputFormat,
 
         /// Optional PNG still output path (captures the peak auto-zoom studio frame).
         #[arg(long)]
@@ -73,6 +91,18 @@ pub enum Command {
         #[arg(long, default_value_t = 44)]
         padding: u32,
 
+        /// Auto-crop the top `<px>` of each captured frame to hide OS window titlebars.
+        #[arg(long, default_value_t = 0)]
+        hide_titlebar: u32,
+
+        /// Draw a clean minimal 3-dot studio window chrome header bar above the frame.
+        #[arg(long)]
+        window_chrome: bool,
+
+        /// Opt-in subtle `recorded with readmeclip` badge in the bottom-right corner.
+        #[arg(long)]
+        watermark: bool,
+
         /// Render bottom-center keystroke overlay pills when key events are present.
         #[arg(long)]
         keys: bool,
@@ -81,7 +111,7 @@ pub enum Command {
         #[arg(long)]
         viewfinder: bool,
 
-        /// Render crisp vector cursor and coral click ripples from telemetry.
+        /// Render anti-aliased SDF vector cursor and coral click ripples from telemetry.
         #[arg(long)]
         cursor: bool,
 
@@ -97,16 +127,24 @@ pub enum Command {
         #[arg(long, default_value_t = 1.0)]
         speed: f32,
 
-        /// Allow writing the smallest achieved GIF with a warning if the physical minimum still exceeds preset budget.
+        /// Allow writing the smallest achieved output with a warning if it exceeds preset budget.
         #[arg(long)]
         allow_over_budget: bool,
     },
 
-    /// One-shot workflow: record a live window and immediately render into a budget-capped README GIF.
+    /// One-shot workflow: record a live window/region/fullscreen and immediately render.
     Shoot {
         /// Case-insensitive window title substring to capture.
         #[arg(long)]
-        window: String,
+        window: Option<String>,
+
+        /// Screen rectangle to capture in pixels: `x,y,w,h`.
+        #[arg(long)]
+        region: Option<String>,
+
+        /// Capture the entire primary display.
+        #[arg(long)]
+        fullscreen: bool,
 
         /// Recording duration in seconds.
         #[arg(long, default_value_t = 5.0)]
@@ -124,9 +162,13 @@ pub enum Command {
         #[arg(long)]
         keep_session: Option<PathBuf>,
 
-        /// Output GIF path (e.g. demo.gif).
+        /// Output file path (e.g. demo.gif, demo.mp4, demo.webm, demo.webp).
         #[arg(long, default_value = "demo.gif")]
         out: PathBuf,
+
+        /// Output container/format (`gif` is pure Rust; `mp4`, `webm`, `webp` invoke `ffmpeg`).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Gif)]
+        format: OutputFormat,
 
         /// Optional PNG still output path (captures the peak auto-zoom studio frame).
         #[arg(long)]
@@ -148,6 +190,18 @@ pub enum Command {
         #[arg(long, default_value_t = 44)]
         padding: u32,
 
+        /// Auto-crop the top `<px>` of each captured frame to hide OS window titlebars.
+        #[arg(long, default_value_t = 0)]
+        hide_titlebar: u32,
+
+        /// Draw a clean minimal 3-dot studio window chrome header bar above the frame.
+        #[arg(long)]
+        window_chrome: bool,
+
+        /// Opt-in subtle `recorded with readmeclip` badge in the bottom-right corner.
+        #[arg(long)]
+        watermark: bool,
+
         /// Render bottom-center keystroke overlay pills when key events are present.
         #[arg(long)]
         keys: bool,
@@ -156,7 +210,7 @@ pub enum Command {
         #[arg(long)]
         viewfinder: bool,
 
-        /// Render crisp vector cursor and coral click ripples from telemetry.
+        /// Render anti-aliased SDF vector cursor and coral click ripples from telemetry.
         #[arg(long)]
         cursor: bool,
 
@@ -168,9 +222,20 @@ pub enum Command {
         #[arg(long, default_value_t = 1.0)]
         speed: f32,
 
-        /// Allow writing the smallest achieved GIF with a warning if the physical minimum still exceeds preset budget.
+        /// Allow writing the smallest achieved output with a warning if it exceeds preset budget.
         #[arg(long)]
         allow_over_budget: bool,
+    },
+
+    /// Import a Playwright trace `.zip` (`.trace` NDJSON + screencast frames) into a `readmeclip` session.
+    #[command(name = "import-trace")]
+    ImportTrace {
+        /// Path to Playwright trace `.zip` archive.
+        trace: PathBuf,
+
+        /// Output session directory (writes `frames/*.png` and `events.json`).
+        #[arg(long)]
+        out: PathBuf,
     },
 
     /// Display built-in export size presets and studio backdrop themes.

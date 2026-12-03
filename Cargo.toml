@@ -1,14 +1,14 @@
 [package]
 name = "readmeclip"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.80"
-description = "Open-source Rust Screen Studio alternative: analytical spring-physics auto-zoom compositor, foreground-scoped keystroke overlays, and delta-compressed <= 5 MB GitHub README GIF exporter."
+description = "Open-source Rust Screen Studio alternative: analytical spring-physics auto-zoom compositor, anti-aliased SDF cursor/typography, Playwright trace & video import, and delta-compressed <= 5 MB README GIF/MP4/WebM/WebP exporter."
 license = "MIT"
 repository = "https://github.com/F0Rextasy/readmeclip"
 homepage = "https://crates.io/crates/readmeclip"
 readme = "README.md"
-exclude = ["assets/demo.gif", "assets/hero-cinema.png", "PLAN.md", ".github/**"]
+exclude = ["assets/demo.gif", "assets/hero-cinema.png", "assets/og-social.png", "PLAN.md", ".github/**"]
 keywords = ["screen-recorder", "gif", "readme", "auto-zoom", "cli"]
 categories = ["command-line-utilities", "multimedia::video", "development-tools"]
 
@@ -24,10 +24,11 @@ anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 color_quant = "1"
 gif = "0.13"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 rayon = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [

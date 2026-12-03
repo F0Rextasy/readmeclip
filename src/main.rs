@@ -4,6 +4,7 @@ mod cli;
 mod compositor;
 mod export;
 mod font;
+mod import;
 mod presets;
 mod telemetry;
 
@@ -20,10 +21,13 @@ use image::RgbaImage;
 use rayon::prelude::*;
 
 use crate::camera::{select_still_frame_index, solve_camera_path_with_times, CameraFrame};
-use crate::capture::{enable_windows_vt, list_visible_windows, record_window_session};
+use crate::capture::{
+    enable_windows_vt, list_visible_windows, record_session, resolve_capture_target,
+};
 use crate::cli::{Cli, Command};
 use crate::compositor::{compose_frame_cached, ComposeOptions, StageCache};
-use crate::export::{export_gif_streaming, ExportOptions};
+use crate::export::{export_media_streaming, ExportOptions, OutputFormat};
+use crate::import::{import_from_video, import_playwright_trace};
 use crate::presets::{PresetName, ThemeName};
 use crate::telemetry::SessionData;
 
@@ -46,6 +50,18 @@ fn styled(text: &str, ansi: &str, color: bool) -> String {
     }
 }
 
+fn make_temp_session_dir(prefix: &str) -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "readmeclip_{}_{}_{}",
+        prefix,
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ))
+}
+
 fn main() {
     enable_windows_vt();
     if let Err(err) = run() {
@@ -58,11 +74,15 @@ fn main() {
 struct RenderConfig {
     session: PathBuf,
     out: PathBuf,
+    format: OutputFormat,
     still_out: Option<PathBuf>,
     auto_zoom: f32,
     theme: ThemeName,
     preset: PresetName,
     padding: u32,
+    hide_titlebar: u32,
+    window_chrome: bool,
+    watermark: bool,
     keys: bool,
     viewfinder: bool,
     cursor: bool,
@@ -80,7 +100,7 @@ fn run() -> Result<()> {
         Command::Windows => {
             let wins = list_visible_windows()?;
             if wins.is_empty() {
-                println!("No native capturable windows listed on this platform (use `readmeclip render <session>` for PNG sessions).");
+                println!("No native capturable windows listed on this platform (use `--region x,y,w,h`, `--fullscreen`, or `readmeclip render <session>`).");
                 return Ok(());
             }
             println!(
@@ -102,21 +122,24 @@ fn run() -> Result<()> {
 
         Command::Record {
             window,
+            region,
+            fullscreen,
             duration,
             fps,
             out,
             record_typing,
         } => {
             validate_record_args(duration, fps)?;
+            let target = resolve_capture_target(window, region, fullscreen)?;
             println!(
-                "{} Recording window matching `{}` ({:.1}s @ {} fps) -> {}",
+                "{} Recording {} ({:.1}s @ {} fps) -> {}",
                 styled(" REC ", "\x1b[1;41;97m", color),
-                window,
+                target.display_label(),
                 duration,
                 fps,
                 out.display()
             );
-            let count = record_window_session(&window, duration, fps, record_typing, &out)?;
+            let count = record_session(&target, duration, fps, record_typing, &out)?;
             println!(
                 "{} in {}",
                 styled(
@@ -131,12 +154,17 @@ fn run() -> Result<()> {
 
         Command::Render {
             session,
+            from_video,
             out,
+            format,
             still_out,
             auto_zoom,
             theme,
             preset,
             padding,
+            hide_titlebar,
+            window_chrome,
+            watermark,
             keys,
             viewfinder,
             cursor,
@@ -144,38 +172,79 @@ fn run() -> Result<()> {
             trim,
             speed,
             allow_over_budget,
-        } => render_session(
-            RenderConfig {
-                session,
-                out,
-                still_out,
-                auto_zoom,
-                theme,
-                preset,
-                padding,
-                keys,
-                viewfinder,
-                cursor,
-                fps,
-                trim,
-                speed,
-                allow_over_budget,
-            },
-            color,
-        ),
+        } => {
+            let (session_dir, temp_cleanup) = match (session, from_video) {
+                (Some(dir), None) => (dir, false),
+                (None, Some(video_path)) => {
+                    let tmp = make_temp_session_dir("from_video");
+                    let imported = import_from_video(&video_path, &tmp, fps)?;
+                    println!(
+                        "{} Imported {} frames ({}x{} @ {} fps) from {}",
+                        styled(" IMPORT ", "\x1b[1;44;97m", color),
+                        imported.frame_times_ms.len(),
+                        imported.meta.width,
+                        imported.meta.height,
+                        imported.meta.fps,
+                        video_path.display()
+                    );
+                    (tmp, true)
+                }
+                (Some(_), Some(_)) => {
+                    bail!("specify either `<session>` OR `--from-video <path>`, not both");
+                }
+                (None, None) => {
+                    bail!("provide a `<session>` directory or `--from-video <path>`");
+                }
+            };
+
+            let res = render_session(
+                RenderConfig {
+                    session: session_dir.clone(),
+                    out,
+                    format,
+                    still_out,
+                    auto_zoom,
+                    theme,
+                    preset,
+                    padding,
+                    hide_titlebar,
+                    window_chrome,
+                    watermark,
+                    keys,
+                    viewfinder,
+                    cursor,
+                    fps,
+                    trim,
+                    speed,
+                    allow_over_budget,
+                },
+                color,
+            );
+
+            if temp_cleanup {
+                let _ = fs::remove_dir_all(&session_dir);
+            }
+            res
+        }
 
         Command::Shoot {
             window,
+            region,
+            fullscreen,
             duration,
             fps,
             record_typing,
             keep_session,
             out,
+            format,
             still_out,
             auto_zoom,
             theme,
             preset,
             padding,
+            hide_titlebar,
+            window_chrome,
+            watermark,
             keys,
             viewfinder,
             cursor,
@@ -185,31 +254,22 @@ fn run() -> Result<()> {
         } => {
             validate_record_args(duration, fps)?;
             validate_render_args(auto_zoom, Some(fps), speed)?;
+            let target = resolve_capture_target(window, region, fullscreen)?;
 
             let (session_dir, is_temp) = match keep_session {
                 Some(dir) => (dir, false),
-                None => (
-                    std::env::temp_dir().join(format!(
-                        "readmeclip_shoot_{}_{}",
-                        std::process::id(),
-                        std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map(|d| d.as_millis())
-                            .unwrap_or(0)
-                    )),
-                    true,
-                ),
+                None => (make_temp_session_dir("shoot"), true),
             };
 
             println!(
-                "{} Shooting window matching `{}` ({:.1}s @ {} fps) -> {}",
+                "{} Shooting {} ({:.1}s @ {} fps) -> {}",
                 styled(" SHOOT ", "\x1b[1;41;97m", color),
-                window,
+                target.display_label(),
                 duration,
                 fps,
                 out.display()
             );
-            let count = record_window_session(&window, duration, fps, record_typing, &session_dir)?;
+            let count = record_session(&target, duration, fps, record_typing, &session_dir)?;
             if count == 0 {
                 if is_temp {
                     let _ = fs::remove_dir_all(&session_dir);
@@ -221,11 +281,15 @@ fn run() -> Result<()> {
                 RenderConfig {
                     session: session_dir.clone(),
                     out,
+                    format,
                     still_out,
                     auto_zoom,
                     theme,
                     preset,
                     padding,
+                    hide_titlebar,
+                    window_chrome,
+                    watermark,
                     keys,
                     viewfinder,
                     cursor,
@@ -241,6 +305,25 @@ fn run() -> Result<()> {
                 let _ = fs::remove_dir_all(&session_dir);
             }
             res
+        }
+
+        Command::ImportTrace { trace, out } => {
+            let stats = import_playwright_trace(&trace, &out)?;
+            println!(
+                "{} {} -> {} ({} frames, {}x{} @ {} fps · {} clicks, {} moves, {} keys, {} nav)",
+                styled(" TRACE ", "\x1b[1;45;97m", color),
+                trace.display(),
+                out.display(),
+                stats.frames_imported,
+                stats.width,
+                stats.height,
+                stats.fps,
+                stats.clicks,
+                stats.moves,
+                stats.keys,
+                stats.navigations
+            );
+            Ok(())
         }
 
         Command::Presets => {
@@ -512,6 +595,9 @@ fn render_session(cfg: RenderConfig, color: bool) -> Result<()> {
         show_keys: cfg.keys,
         show_viewfinder: cfg.viewfinder,
         show_cursor: cfg.cursor,
+        hide_titlebar: cfg.hide_titlebar,
+        window_chrome: cfg.window_chrome,
+        watermark: cfg.watermark,
     };
     let stage_cache = StageCache::new(src_w, src_h, &compose_opts);
 
@@ -552,12 +638,8 @@ fn render_session(cfg: RenderConfig, color: bool) -> Result<()> {
         allow_over_budget: cfg.allow_over_budget,
     };
 
-    // Bounded-memory streaming pipeline:
-    // - For <= 120 frames: decode & compose in bounded batches of 16 (freeing raw frames after
-    //   each batch) so composed frames are ready in memory for multi-pass binary search.
-    // - For > 120 frames: stream directly from disk via a 16-frame parallel batch cache so
-    //   peak RAM stays strictly bounded (< 150 MB even for 30s @ 30fps!).
-    let stats = if num_frames <= IN_MEMORY_COMPOSE_THRESHOLD {
+    // Bounded-memory streaming pipeline
+    let stats = if num_frames <= IN_MEMORY_COMPOSE_THRESHOLD && cfg.format == OutputFormat::Gif {
         let mut composed: Vec<RgbaImage> = Vec::with_capacity(num_frames);
         for batch_start in (0..num_frames).step_by(STREAM_BATCH_SIZE) {
             let batch_end = (batch_start + STREAM_BATCH_SIZE).min(num_frames);
@@ -577,7 +659,8 @@ fn render_session(cfg: RenderConfig, color: bool) -> Result<()> {
                 .collect::<Result<Vec<_>>>()?;
             composed.extend(batch_composed);
         }
-        export_gif_streaming(
+        export_media_streaming(
+            cfg.format,
             composed.len(),
             |i| Ok(composed[i].clone()),
             &export_opts,
@@ -593,7 +676,8 @@ fn render_session(cfg: RenderConfig, color: bool) -> Result<()> {
             frames: Vec::new(),
         });
 
-        export_gif_streaming(
+        export_media_streaming(
+            cfg.format,
             num_frames,
             |idx| -> Result<RgbaImage> {
                 let mut guard = cache_state
@@ -643,9 +727,10 @@ fn render_session(cfg: RenderConfig, color: bool) -> Result<()> {
     let mb = (stats.bytes as f64) / 1_000_000.0;
 
     println!(
-        "{} {} · {} · {}x{} · {} frames @ {} fps · {:.0} ms ({} pass)",
+        "{} {} [{}] · {} · {}x{} · {} frames @ {} fps · {:.0} ms ({} pass)",
         styled(" EXPORTED ", "\x1b[1;42;30m", color),
         cfg.out.display(),
+        cfg.format.as_str().to_uppercase(),
         styled(&format!("{:.2} MB ({:.0} KB)", mb, kb), "\x1b[1m", color),
         stats.width,
         stats.height,

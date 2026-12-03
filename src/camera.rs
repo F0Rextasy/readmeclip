@@ -84,8 +84,13 @@ pub fn solve_camera_path_with_times(
     let mut cx_vel = 0.0_f32;
     let mut cy_vel = 0.0_f32;
 
+    // Spring-smoothed cursor state: (x, y, vx, vy), initialized on first Move/Click
+    let mut cursor_state: Option<(f32, f32, f32, f32)> = None;
+
     // omega = 10.0 rad/s => stiffness k = 100, critical damping c = 20
     let omega = 10.0_f32;
+    // Snappier critically-damped cursor glide (omega = 18.0 rad/s, zero overshoot)
+    let cursor_omega = 18.0_f32;
     let hold_ms: u64 = 1350;
     let ripple_ms: u64 = 750;
     let key_ms: u64 = 1200;
@@ -143,8 +148,9 @@ pub fn solve_camera_path_with_times(
         cx = clamp_pan_for_zoom(cx, zoom);
         cy = clamp_pan_for_zoom(cy, zoom);
 
-        // Latest cursor position: strictly Move or Click (exclude EventKind::Focus)
-        let cursor = sorted_events
+        // Latest cursor target: strictly Move or Click (exclude EventKind::Focus),
+        // then smoothly glide via critically-damped spring physics.
+        let cursor_target = sorted_events
             .iter()
             .rev()
             .find(|e| matches!(e.kind, EventKind::Move | EventKind::Click) && e.time_ms <= t_ms)
@@ -161,6 +167,24 @@ pub fn solve_camera_path_with_times(
                 };
                 (x, y)
             });
+
+        let cursor = match cursor_target {
+            Some((tx, ty)) => {
+                match &mut cursor_state {
+                    None => {
+                        cursor_state = Some((tx, ty, 0.0, 0.0));
+                    }
+                    Some((cur_x, cur_y, cur_vx, cur_vy)) => {
+                        step_critically_damped(cur_x, cur_vx, tx, cursor_omega, dt);
+                        step_critically_damped(cur_y, cur_vy, ty, cursor_omega, dt);
+                        *cur_x = cur_x.clamp(0.0, 1.0);
+                        *cur_y = cur_y.clamp(0.0, 1.0);
+                    }
+                }
+                cursor_state.map(|(x, y, _, _)| (x, y))
+            }
+            None => None,
+        };
 
         // Active click ripple (extended to 750ms so it stays visible through zoom peak)
         let click_ripple = sorted_events
@@ -405,5 +429,91 @@ mod tests {
         assert!(path[1].key_label.is_none());
         assert_eq!(path[2].key_label.as_deref(), Some("Enter"));
         assert!(path[3].zoom > 1.4);
+    }
+
+    #[test]
+    fn spring_cursor_trajectory_glides_smoothly_without_overshoot() {
+        let events = vec![
+            InputEvent {
+                time_ms: 0,
+                x: 0.10,
+                y: 0.20,
+                kind: EventKind::Move,
+                zoom: None,
+                key: None,
+            },
+            InputEvent {
+                time_ms: 100,
+                x: 0.90,
+                y: 0.80,
+                kind: EventKind::Click,
+                zoom: Some(1.5),
+                key: None,
+            },
+        ];
+        let path = solve_camera_path(18, 20, &events, 1.5);
+        // Frame 0 snaps directly to first cursor event (no fly-in from center)
+        assert_eq!(path[0].cursor, Some((0.10, 0.20)));
+
+        // Immediately after target jumps to (0.90, 0.80) at t=100ms (frame 2),
+        // cursor must glide smoothly through intermediate coordinates with zero overshoot
+        let (mid_x, mid_y) = path[3].cursor.unwrap();
+        assert!(
+            mid_x > 0.15 && mid_x < 0.88,
+            "expected smooth intermediate cursor x, got {}",
+            mid_x
+        );
+        assert!(
+            mid_y > 0.25 && mid_y < 0.78,
+            "expected smooth intermediate cursor y, got {}",
+            mid_y
+        );
+
+        let mut prev_x = 0.10_f32;
+        for f in &path {
+            let (cx, cy) = f.cursor.unwrap();
+            assert!(
+                cx >= prev_x - 1e-4,
+                "cursor moved backward: {} < {}",
+                cx,
+                prev_x
+            );
+            assert!(cx <= 0.90 + 1e-4, "cursor overshot target x: {}", cx);
+            assert!(cy <= 0.80 + 1e-4, "cursor overshot target y: {}", cy);
+            prev_x = cx;
+        }
+        // Converges close to target by end of clip
+        let (end_x, end_y) = path.last().unwrap().cursor.unwrap();
+        assert!((end_x - 0.90).abs() < 0.02);
+        assert!((end_y - 0.80).abs() < 0.02);
+    }
+
+    #[test]
+    fn spring_cursor_remains_bounded_with_irregular_frame_times() {
+        let events = vec![
+            InputEvent {
+                time_ms: 0,
+                x: 0.0,
+                y: 1.0,
+                kind: EventKind::Move,
+                zoom: None,
+                key: None,
+            },
+            InputEvent {
+                time_ms: 50,
+                x: 1.0,
+                y: 0.0,
+                kind: EventKind::Move,
+                zoom: None,
+                key: None,
+            },
+        ];
+        let times = [0u64, 50, 50, 1200, 1250];
+        let path = solve_camera_path_with_times(5, 12, Some(&times), &events, 1.5);
+        for f in &path {
+            let (cx, cy) = f.cursor.unwrap();
+            assert!(cx.is_finite() && (0.0..=1.0).contains(&cx));
+            assert!(cy.is_finite() && (0.0..=1.0).contains(&cy));
+        }
     }
 }

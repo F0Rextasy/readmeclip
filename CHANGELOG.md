@@ -2,6 +2,22 @@
 
 All notable changes to `readmeclip` are documented in this file.
 
+## [0.3.0] - 2026-12-03
+
+### Added
+- **Anti-aliased SDF Vector Cursor & Soft Drop Shadow (`compositor.rs`)**: replaced pixel-art pointer with an exact polygon-SDF vector cursor featuring a crisp dark outline, pure-white core, and soft floating drop shadow.
+- **Spring-Smoothed Cursor Trajectory (`camera.rs`)**: critically-damped analytical interpolation (`cursor_x`/`cursor_y`) glides cursor motion smoothly between telemetry events with zero overshoot and instant snap on first appearance.
+- **Anti-Aliased Vector/SDF Font Engine (`font.rs`)**: upgraded HUD, keystroke pills, and watermark typography to resolution-independent anti-aliased SDF stroke glyphs covering full printable ASCII (`32..=126`, distinct uppercase + lowercase + digits + all punctuation) plus modifier and arrow symbols (`←`, `→`, `↑`, `↓`, `⏎`, `⌘`, `⌥`, `⇧`, `⌃`, `⌫`, `⇥`, `⎋`) with zero external font dependencies.
+- **Studio Framing Controls (`--hide-titlebar`, `--window-chrome`, `--watermark`)**: auto-crop OS window titlebars (`--hide-titlebar <px>`), add a clean minimal 3-dot studio window chrome header bar (`--window-chrome`), and optionally render a subtle `recorded with readmeclip` badge (`--watermark`).
+- **Multi-Format Export (`--format gif|mp4|webm|webp`)**: pure-Rust delta-compressed GIF remains the zero-dependency default; `mp4` (H.264 `yuv420p` + `faststart`), `webm` (VP9), and animated `webp` invoke `ffmpeg` with explicit argument arrays, strict flag/protocol injection validation (`-` prefix and `http:`/`concat:`/`file:`/`pipe:` rejection), and actionable install guidance if `ffmpeg` is missing.
+- **Video & GIF Import (`readmeclip render --from-video <path>`)**: decodes `.gif` files 100% in pure Rust (zero `ffmpeg`, full disposal compositing + frame delays) and extracts `.mp4`/`.webm`/`.mov` frames via injection-safe `ffmpeg`.
+- **Playwright Trace Importer (`readmeclip import-trace <trace.zip> --out <session>`)**: pure-Rust `zip` + `jpeg`/`png` importer that parses Playwright `.trace` NDJSON events (viewport, screencast frames, clicks, hovers, keyboard presses, navigations) and `resources/*.jpeg|*.png` into standard `readmeclip` sessions for automated CI README demos.
+- **Cross-Platform Native Capture (`capture.rs`)**:
+  - Windows: added `--region x,y,w,h` and `--fullscreen` screen capture (`BitBlt` + RAII GDI guards + 120 Hz input telemetry) alongside `--window`.
+  - macOS: native capture via built-in `/usr/sbin/screencapture -x -t png` (`--fullscreen`, `--region`, and `--window` via `osascript` window bounds).
+  - Linux: native capture auto-detecting `grim` (Wayland), `scrot` (X11), or ImageMagick `import` (`--fullscreen`, `--region`, and `--window` via `wmctrl`) with zero C/PipeWire/libX11 linker dependencies on `musl`.
+- **Distribution & Open Graph Assets**: added `install.sh` (with SHA-256 verification), `packaging/homebrew/readmeclip.rb`, `packaging/scoop/readmeclip.json`, and a `1280x640` Cinema Viewfinder `assets/og-social.png` social preview card.
+
 ## [0.2.0] - 2026-12-03
 
 ### Added

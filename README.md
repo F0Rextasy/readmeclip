@@ -4,7 +4,7 @@
 
 <p align="center">
   <strong>Screen Studio costs $229 and is macOS-only. Record crisp auto-zoom GitHub README demos in Rust for $0.</strong><br/>
-  908 KB pure-Rust binary with analytical spring-physics auto-zoom, rounded studio bezels, drop shadows, cursor ripples, foreground-scoped keystroke pills, and a delta-compressed <code>&lt;= 5 MB</code> GIF budget solver (zero FFmpeg required).
+  1.35 MB pure-Rust binary with analytical spring-physics auto-zoom, spring-smoothed anti-aliased SDF cursor &amp; typography, Playwright trace &amp; GIF/video import, cross-OS capture (Windows, macOS, Linux), and a delta-compressed <code>&lt;= 5 MB</code> GIF budget solver (plus optional MP4, WebM, and WebP via <code>ffmpeg</code>).
 </p>
 
 <p align="center">
@@ -35,21 +35,21 @@ Rendered by `readmeclip.exe` (`--theme cinema --auto-zoom 1.12 --keys --viewfind
 
 ## Why `readmeclip`?
 
-| Feature | Screen Studio | OBS Studio | `readmeclip` (`v0.2.0`) |
+| Feature | Screen Studio | OBS Studio | `readmeclip` (`v0.3.0`) |
 |---|---|---|---|
 | Price & License | `$229` proprietary | Free (GPL) | **$0 (MIT Open Source)** |
-| Binary Footprint | ~250 MB app | ~140 MB install | **908 KB (0.91 MB) static Rust** |
-| Spring-Physics Auto-Zoom | Yes | No | **Yes (exact analytical critically-damped spring, stable at any FPS)** |
-| Keystroke Pill & Click Ripple | Yes | Plugin required | **Built-in (foreground-scoped shortcuts + navigation keys, zero font deps)** |
-| Adaptive `<= 5 MB` GitHub GIF Solver | Manual export | Requires `ffmpeg` | **Shared global palette + delta dirty-rect + binary-search budget solver** |
+| Binary Footprint | ~250 MB app | ~140 MB install | **1.35 MB (`1,354,752 B`) static Rust** |
+| Spring-Physics Auto-Zoom & Cursor | Yes | No | **Analytical critically-damped zoom + spring-smoothed AA SDF cursor** |
+| Typography & Window Framing | Yes | Plugin required | **Built-in AA SDF vector font (ASCII + `⌘⌥⇧⌃⏎←→↑↓`), `--hide-titlebar`, `--window-chrome`, `--watermark`** |
+| Adaptive `<= 5 MB` GIF + Multi-Format | Manual export | Requires `ffmpeg` | **Pure-Rust delta dirty-rect GIF (`0 ffmpeg`) + injection-safe MP4 / WebM / WebP** |
+| Playwright Trace & Video Import | No | No | **`import-trace trace.zip` (CI auto-demos) + `render --from-video` (pure-Rust GIF + MP4/WebM)** |
 | Memory Footprint | High | High | **Bounded-batch streaming compositor (`< 150 MB` RAM on long clips)** |
-| Non-Destructive Re-Render | GUI timeline | Must re-record | **Yes (`frames/*.png` + `events.json` with `--trim` & `--speed`)** |
-| Platform Support | macOS only | Win / macOS / Linux | **Windows native capture · Cross-OS studio renderer (Win/macOS/Linux)** |
+| Platform Support | macOS only | Win / macOS / Linux | **Native capture & studio renderer on Windows, macOS, and Linux (`--window`, `--region`, `--fullscreen`)** |
 
 ## Timecode Pipeline Architecture
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/F0Rextasy/readmeclip/main/assets/architecture.svg" alt="readmeclip timecode pipeline: capture to analytical spring camera to cached compositor to delta-compressed <=5 MB GIF solver" width="100%" />
+  <img src="https://raw.githubusercontent.com/F0Rextasy/readmeclip/main/assets/architecture.svg" alt="readmeclip timecode pipeline: capture or Playwright trace import to analytical spring camera to cached compositor to delta-compressed <=5 MB GIF or MP4/WebM/WebP export" width="100%" />
 </p>
 
 ## Built-In Presets & Themes (`readmeclip presets`)
@@ -66,13 +66,20 @@ Rendered by `readmeclip.exe` (`--theme cinema --auto-zoom 1.12 --keys --viewfind
 ## Install
 
 ```bash
-# Install from crates.io (Rust 1.80+)
+# 1. Install from crates.io (Rust 1.80+)
 cargo install readmeclip
 
-# Or install a prebuilt binary directly with cargo-binstall
+# 2. Or install a prebuilt binary directly with cargo-binstall
 cargo binstall readmeclip
 
-# Optional: install the companion agent skill (Claude Code, Codex, Cursor, Antigravity)
+# 3. Or curl installer on Linux / macOS (verifies SHA-256 against SHA256SUMS.txt)
+curl -fsSL https://raw.githubusercontent.com/F0Rextasy/readmeclip/main/install.sh | sh
+
+# 4. Package manifests included in this repo:
+#    - Homebrew (macOS / Linux): packaging/homebrew/readmeclip.rb
+#    - Scoop (Windows):          packaging/scoop/readmeclip.json
+
+# 5. Optional: install the companion agent skill (Claude Code, Codex, Cursor, Antigravity)
 npx skills add F0Rextasy/readmeclip
 
 # Prebuilt binaries + SHA256SUMS for Windows, macOS (ARM64 + x64), and Linux (musl + gnu):
@@ -82,37 +89,66 @@ npx skills add F0Rextasy/readmeclip
 ## Quick Start
 
 ```bash
-# 1. List visible, non-minimized desktop windows (Windows)
+# 1. List visible, non-minimized desktop windows (Windows / macOS / Linux)
 readmeclip windows
 
-# 2. One-shot shoot: record and immediately render a <= 5 MB README GIF
+# 2. One-shot shoot: capture a window, strip OS titlebar, add 3-dot studio chrome, and export <= 5 MB GIF
 readmeclip shoot --window "Windows Terminal" --duration 6 --fps 12 \
-  --theme cinema --auto-zoom 1.65 --keys --viewfinder --cursor \
-  --preset github-5mb --still-out hero.png --out demo.gif
+  --theme cinema --auto-zoom 1.65 --hide-titlebar 32 --window-chrome \
+  --keys --viewfinder --cursor --preset github-5mb \
+  --still-out hero.png --out demo.gif
 
-# 3. Non-destructive two-step workflow (record once, iterate on theme/zoom/trim/speed)
+# 3. Capture a screen region or fullscreen on Windows, macOS (/usr/sbin/screencapture), or Linux (grim/scrot/import)
+readmeclip shoot --region 100,100,1280,720 --duration 5 --fps 12 --out region.gif
+readmeclip shoot --fullscreen --duration 5 --fps 12 --format mp4 --out demo.mp4
+
+# 4. Turn any Playwright E2E trace.zip into an auto-zoomed README GIF in CI
+readmeclip import-trace trace.zip --out ./trace-session
+readmeclip render ./trace-session \
+  --theme cinema --auto-zoom 1.5 --window-chrome --keys --cursor \
+  --preset github-5mb --out playwright-demo.gif
+
+# 5. Re-wrap an existing GIF (100% pure Rust, zero ffmpeg) or MP4/WebM (via ffmpeg)
+readmeclip render --from-video raw.gif --theme paper --window-chrome --watermark --out polished.gif
+readmeclip render --from-video raw.mp4 --format webp --out demo.webp
+
+# 6. Non-destructive two-step workflow (record once, iterate on theme/zoom/trim/speed/format)
 readmeclip record --window "Windows Terminal" --duration 6 --fps 12 --out ./raw-session
 
 readmeclip render ./raw-session \
   --theme cinema \
   --auto-zoom 1.65 \
+  --hide-titlebar 32 \
+  --window-chrome \
   --keys \
   --viewfinder \
   --cursor \
   --trim 0.5..5.5 \
   --speed 1.25 \
+  --format gif \
   --preset github-5mb \
   --still-out hero.png \
   --out demo.gif
 ```
 
+### Multi-Format Export (`--format`)
+
+| Format | Encoder | Requirements |
+|---|---|---|
+| `gif` (default) | Pure-Rust shared-palette + delta dirty-rect + binary-search budget solver | Zero external tools |
+| `mp4` | H.264 (`libx264`, `yuv420p`, `+faststart`, even-dimension safe) | `ffmpeg` in `PATH` |
+| `webm` | VP9 (`libvpx-vp9`, `yuv420p`) | `ffmpeg` in `PATH` |
+| `webp` | Animated WebP (`libwebp`, infinite loop) | `ffmpeg` in `PATH` |
+
+All `ffmpeg` invocations use explicit argument arrays (`Command::new("ffmpeg")`, zero shell) and reject paths starting with `-` or protocol prefixes (`http:`, `concat:`, `file:`, `pipe:`, etc.).
+
 ### Privacy-First Keystroke Capture
 
-During `readmeclip record` / `readmeclip shoot` on Windows, a dedicated 120 Hz input thread samples mouse clicks and keystrokes **only while the target window is focused** (`GetForegroundWindow() == target_hwnd`). By default, only shortcuts (`Ctrl/Alt/Shift/Win + key`) and navigation/function keys (`Enter`, `Esc`, `Tab`, `Backspace`, `F1`-`F12`, arrows) are captured. Raw alphanumeric typing is **never recorded** unless you explicitly pass `--record-typing`.
+During `readmeclip record` / `readmeclip shoot` on Windows, a dedicated 120 Hz input thread samples mouse clicks and keystrokes **only while the target window is focused** (`GetForegroundWindow() == target_hwnd` in `--window` mode). By default, only shortcuts (`Ctrl/Alt/Shift/Win + key`) and navigation/function keys (`Enter`, `Esc`, `Tab`, `Backspace`, `F1`-`F12`, arrows) are captured. Raw alphanumeric typing is **never recorded** unless you explicitly pass `--record-typing`.
 
 ## Cross-Platform `events.json` Schema
 
-On macOS, Linux, or CI pipelines, feed any directory containing `frames/*.png` (sorted numerically) and an optional `events.json` into `readmeclip render`:
+Feed any directory containing `frames/*.png` (sorted numerically) and an optional `events.json` into `readmeclip render` (or generate one automatically via `readmeclip import-trace`):
 
 ```json
 {
@@ -139,8 +175,8 @@ On macOS, Linux, or CI pipelines, feed any directory containing `frames/*.png` (
 
 ## Who is this NOT for?
 
-- If you need a full multi-track audio/video timeline editor with webcam picture-in-picture and voiceovers, use Premiere, DaVinci Resolve, or Screen Studio. `readmeclip` is intentionally a 908 KB single-purpose README demo studio.
-- On macOS and Linux, `readmeclip render` works out of the box on any PNG frame session (`frames/*.png` + `events.json`); native live window capture (`record` / `shoot`) is currently Windows-only (Win32 `PrintWindow` + DWM + Per-Monitor DPI v2).
+- If you need a full multi-track audio/video timeline editor with webcam picture-in-picture and voiceovers, use Premiere, DaVinci Resolve, or Screen Studio. `readmeclip` is intentionally a 1.35 MB single-purpose README demo studio.
+- On macOS and Linux, live capture uses built-in `/usr/sbin/screencapture` (macOS) or `grim` / `scrot` / ImageMagick `import` (Linux) for zero C-library linker issues; if you need 60 FPS hardware-accelerated GPU recording with live audio mixing, use OBS Studio and pass the recording into `readmeclip render --from-video`.
 
 ## More Lightweight Tools by F0Rextasy
 
