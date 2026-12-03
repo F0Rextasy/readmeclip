@@ -20,16 +20,16 @@
 
 ## Director's Cut (Dogfooded Studio Output)
 
-Rendered by `readmeclip.exe` (`--theme cinema --auto-zoom 1.65 --keys --viewfinder --cursor --preset github-5mb`):
+Rendered by `readmeclip.exe` (`--theme cinema --auto-zoom 1.12 --keys --viewfinder --cursor --preset github-5mb`):
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/F0Rextasy/readmeclip/main/assets/demo.gif" alt="Auto-zoom studio GIF rendered by readmeclip.exe" width="100%" />
 </p>
 
 <details>
-<summary>View peak-zoom 1.65x still frame (<code>--still-out hero-cinema.png</code>)</summary>
+<summary>View peak-zoom 1.12x still frame (<code>--still-out hero-cinema.png</code>)</summary>
 <p align="center">
-  <img src="https://raw.githubusercontent.com/F0Rextasy/readmeclip/main/assets/hero-cinema.png" alt="Peak-zoom 1.65x studio frame rendered by readmeclip.exe" width="100%" />
+  <img src="https://raw.githubusercontent.com/F0Rextasy/readmeclip/main/assets/hero-cinema.png" alt="Peak-zoom 1.12x studio frame rendered by readmeclip.exe" width="100%" />
 </p>
 </details>
 
@@ -148,7 +148,7 @@ On macOS, Linux, or CI pipelines, feed any directory containing `frames/*.png` (
 |---|---|
 | [`bigbullui`](https://github.com/F0Rextasy/bigbullui) | 634 editorial React + Tailwind UI components with zero runtime dependencies and local MCP catalog |
 | [`mcpdiet`](https://github.com/F0Rextasy/mcpdiet) | Audit and shrink MCP tool schema token bloat by 80%+ before turn 1 |
-| [`hudpill`](https://github.com/F0Rextasy/hudpill) | 643 KB floating desktop status pill and SSH-friendly HUD for AI coding agents |
+| [`hudpill`](https://github.com/F0Rextasy/hudpill) | 704 KB floating desktop status pill and SSH-friendly HUD for AI coding agents |
 | [`slopgate`](https://github.com/F0Rextasy/slopgate) | Fast Rust diff gate and Claude Code hook that blocks AI code slop and leaked secrets |
 | [`shellveil`](https://github.com/F0Rextasy/shellveil) | Zero-trust secret vault and outbound proxy that keeps real API keys out of agent context |
 
