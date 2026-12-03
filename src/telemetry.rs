@@ -71,6 +71,7 @@ impl SessionData {
         Ok(data)
     }
 
+    #[cfg(windows)]
     pub fn save(&self, session_dir: &Path) -> Result<()> {
         let path = session_dir.join("events.json");
         fs::write(&path, serde_json::to_string_pretty(self)?)
